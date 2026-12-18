@@ -276,6 +276,52 @@ def subprocess_run_verbose(command: list[str], prefix: str, **kwargs) -> None:
         sys.exit(1)
 
 
+def report_memory_usage(
+    toolchain: pathlib.Path, elf_file: pathlib.Path, *, is_llvm: bool, min_free_ram: int
+) -> None:
+    """
+    Log the section sizes of the final image and enforce a minimum amount of free RAM.
+
+    Larger stack tables (children, address table, APS queues, packet buffer heap) are
+    statically allocated, so a RAM overflow is caught by the linker. What the linker
+    does NOT catch is a heap that became too small: mbedTLS/PSA and the memory manager
+    allocate from whatever RAM is left at runtime. `min_free_ram` (manifest key) guards
+    that margin so a tuned build can never silently starve the NCP at runtime.
+    """
+    size_tool = toolchain / "bin" / ("llvm-size" if is_llvm else "arm-none-eabi-size")
+    result = subprocess.run(
+        [str(size_tool), "-A", "-d", str(elf_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    LOGGER.info("Memory usage of %s:\n%s", elf_file.name, result.stdout)
+
+    sections = {}
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            sections[parts[0]] = (int(parts[1]), int(parts[2]))
+
+    # RAM sections live in the 0x20000000 region (data, bss, stack, heap, ...)
+    ram = {
+        name: size
+        for name, (size, addr) in sections.items()
+        if 0x2000_0000 <= addr < 0x3000_0000
+    }
+    heap = sum(size for name, size in ram.items() if "heap" in name.lower())
+    static = sum(size for name, size in ram.items() if "heap" not in name.lower())
+    LOGGER.info("RAM: static (data+bss+stack+other) = %d B, heap = %d B", static, heap)
+
+    if min_free_ram and heap < min_free_ram:
+        LOGGER.error(
+            "Free RAM (heap) %d B is below the manifest minimum of %d B, aborting",
+            heap,
+            min_free_ram,
+        )
+        sys.exit(1)
+
+
 def validate_linker_wrap_symbols(map_file: pathlib.Path) -> None:
     """
     Check that all --wrap linker flags wrap non-stub symbols.
@@ -895,6 +941,10 @@ def main():
     # Ensure deterministic linking order
     build_flags["LD_FLAGS"] += ["-Wl,--sort-section=name"]
 
+    # Print per-region FLASH/RAM usage at link time (GNU ld only)
+    if not is_llvm:
+        build_flags["LD_FLAGS"] += ["-Wl,--print-memory-usage"]
+
     # Enable errors
     build_flags["C_FLAGS"] += ["-Wall", "-Wextra", "-Werror"]
 
@@ -967,6 +1017,14 @@ def main():
 
     # Verify that --wrap linker flags don't wrap weak stubs
     validate_linker_wrap_symbols(map_file=output_artifact.with_suffix(".map"))
+
+    # Log section sizes and enforce the manifest's runtime RAM margin, if any
+    report_memory_usage(
+        toolchain,
+        output_artifact.with_suffix(".out"),
+        is_llvm=is_llvm,
+        min_free_ram=int(manifest.get("min_free_ram", 0)),
+    )
 
     # Read the metadata extracted from the source and build trees
     extracted_gbl_metadata = json.loads(
