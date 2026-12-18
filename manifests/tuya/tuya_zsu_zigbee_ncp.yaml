@@ -13,6 +13,12 @@ gbl:
   fw_variant: hw_flow
 
 c_defines:
+  # ---------------------------------------------------------------------------------------
+  # UART (USART0) to the ESP32-S3 bridge: 115200 8N1 with RTS/CTS.
+  # Flow control is mandatory here: the NCP RX buffer is 512 B, so without RTS the host
+  # could overrun it during bursts (OTA, network formation). Verified on hardware with
+  # the ESP32-S3 bridge (USE_HW_FLOW 1): 0 CRC / comm / NAK / retry ASH errors.
+  # ---------------------------------------------------------------------------------------
   SL_IOSTREAM_USART_VCOM_BAUDRATE: 115200
   SL_IOSTREAM_USART_VCOM_FLOW_CONTROL_TYPE: usartHwFlowControlCtsAndRts
 
@@ -31,6 +37,17 @@ c_defines:
   SL_IOSTREAM_USART_VCOM_RTS_PORT: SL_GPIO_PORT_B
   SL_IOSTREAM_USART_VCOM_RTS_PIN: 0
 
+  # ---------------------------------------------------------------------------------------
+  # PA03 is both the ZSU UART TX pad and the only SWO (SWV trace) pin on EFR32MG21.
+  # The debug/VUART stack calls sl_debug_swo_init(), which routes SWO onto PA03 and steals
+  # it from USART0 TX: the NCP gets one RSTACK byte out and the rest is corrupted
+  # (confirmed on hardware 2026-12-18). 0 = keep ITM/TPIU but never route SWO to the pin.
+  # ---------------------------------------------------------------------------------------
+  SL_DEBUG_SWO_ENABLE: 0
+
+  # ---------------------------------------------------------------------------------------
+  # Radio
+  # ---------------------------------------------------------------------------------------
   SL_CLOCK_MANAGER_HFXO_CTUNE: 128
 
   SL_RAIL_UTIL_RSSI_OFFSET: -11
