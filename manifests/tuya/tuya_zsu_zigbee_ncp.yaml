@@ -7,6 +7,11 @@ filename: "{manifest_name}_{sdk_version}_{fw_version}_{baudrate}_{fw_variant}"
 sdk: "simplicity_sdk:2026.6.2"
 toolchain: "gcc:14.2.1"
 
+# Runtime RAM guard. On SiSDK the Zigbee packet buffers and several stack tables are
+# allocated from .memory_manager_heap at boot, so the heap must stay large. Reference
+# (SiSDK 2026.6.2): 71224 B with the generic xg21 values, 68152 B with the values below.
+min_free_ram: 49152
+
 gbl:
   fw_type: zigbee_ncp
   baudrate: 115200
@@ -44,6 +49,27 @@ c_defines:
   # (confirmed on hardware 2026-12-18). 0 = keep ITM/TPIU but never route SWO to the pin.
   # ---------------------------------------------------------------------------------------
   SL_DEBUG_SWO_ENABLE: 0
+
+  # ---------------------------------------------------------------------------------------
+  # Coordinator capacity, sized for the ZSU's EFR32MG21A020F1024 (96 KB RAM).
+  # The base project's xg21 values are sized for the 64 KB F768 part (ZS3L) and leave
+  # most of the ZSU's extra RAM unused. These raise the limits that matter for large or
+  # chatty networks (many sensors / meters reporting every few seconds):
+  #   - packet buffer heap: absorbs bursts when many devices report at the same moment
+  #   - end-device children: sleepy devices joined directly to the coordinator
+  #   - address table: devices the coordinator talks to by EUI64 (binds, OTA, Z2M polls)
+  #   - APS unicast queue: outstanding acknowledged messages in flight
+  #   - APS duplicate rejection: retried frames from many devices are dropped, not
+  #     delivered twice
+  # The packet buffer heap and part of the tables are taken from .memory_manager_heap at
+  # boot; the build logs the heap size and fails if it drops below min_free_ram
+  # (tools/build_project.py: report_memory_usage).
+  # ---------------------------------------------------------------------------------------
+  SL_ZIGBEE_PACKET_BUFFER_HEAP_SIZE: SL_ZIGBEE_HUGE_PACKET_BUFFER_HEAP   # 8 KB -> 16 KB
+  SL_ZIGBEE_MAX_END_DEVICE_CHILDREN: 64                                 # 32 -> 64
+  SL_ZIGBEE_ADDRESS_TABLE_SIZE: 64                                      # 32 -> 64
+  SL_ZIGBEE_APS_UNICAST_MESSAGE_COUNT: 128                              # 64 -> 128
+  SL_ZIGBEE_APS_DUPLICATE_REJECTION_MAX_ENTRIES: 32                     #  5 -> 32
 
   # ---------------------------------------------------------------------------------------
   # Radio
